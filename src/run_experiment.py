@@ -26,7 +26,8 @@ from .solvers.common import BackendUnavailable, SolverResult, unique_masks
 
 LOG = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[1]
-METHODS = {"annealing", "greedy", "nsga2", "best_single", "all_models", "top_k", "random", "qboost"}
+METHODS = {"annealing", "annealing_qboost_div", "greedy", "nsga2", "best_single",
+           "all_models", "top_k", "random", "qboost"}
 
 
 def load_config(path: str | Path) -> dict:
@@ -129,11 +130,14 @@ def _seed(seed: int, stream: int) -> int:
     return int(np.random.SeedSequence([seed, stream]).generate_state(1)[0] % (2**31 - 1))
 
 
-def calibrated_annealing(data: ObjectiveData, seed: int, config: dict) -> SolverResult:
+def calibrated_annealing(data: ObjectiveData, seed: int, config: dict, *,
+                         qboost_div: bool = False) -> SolverResult:
     """Select the smallest feasible penalty; include all pilot reads in budget B."""
     start = perf_counter()
     weights = np.linspace(0, 1, config["weight_steps"]).tolist()
     kwargs = dict(k_grid=config["k_grid"], weights=weights, num_sweeps=config["num_sweeps"])
+    if qboost_div:
+        kwargs["qboost_div"] = True
     pilots: list[SolverResult] = []
     calibration = []
     selected = config["lam"]
@@ -168,6 +172,8 @@ def solve_method(method: str, data: ObjectiveData, seed: int, mode: str, config:
     weights = np.linspace(0, 1, config["weight_steps"]).tolist()
     if method == "annealing":
         return calibrated_annealing(data, seed, config)
+    if method == "annealing_qboost_div":
+        return calibrated_annealing(data, seed, config, qboost_div=True)
     if method == "qpu":
         return annealing.solve(data, seed, config["k_grid"], weights, config["budget"],
             lam=config["lam"], use_qpu=True, chain_strength=config["chain_strength"])

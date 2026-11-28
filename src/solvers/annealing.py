@@ -6,7 +6,7 @@ import logging
 import numpy as np
 
 from ..objectives import ObjectiveData
-from ..qubo import build_qubo, qboost_qubo, qubo_energies, repair
+from ..qubo import build_qubo, qboost_div_qubo, qboost_qubo, qubo_energies, repair
 from .common import BackendUnavailable, SolverResult, allocate_reads, unique_masks
 from .exact import exact_minimum
 
@@ -14,7 +14,7 @@ from .exact import exact_minimum
 def solve(data: ObjectiveData, seed: int, k_grid: list[int], weights: list[float],
           budget: int = 10_000, num_sweeps: int = 1000, lam: float = 2.0,
           qboost: bool = False, use_qpu: bool = False, chain_strength: float | None = None,
-          compute_exact: bool = False) -> SolverResult:
+          compute_exact: bool = False, *, qboost_div: bool = False) -> SolverResult:
     """Keep every repaired read, with pre-repair feasibility and per-QUBO gaps."""
     start = perf_counter()
     try:
@@ -39,8 +39,12 @@ def solve(data: ObjectiveData, seed: int, k_grid: list[int], weights: list[float
     feasible_total = total = 0
     try:
         for (k, t), R in zip(grid, reads):
-            Q, offset = (qboost_qubo(data.P, data.y, k, lam) if qboost else
-                          build_qubo(data.err, data.red, k, t, 1 - t, lam))
+            if qboost_div:
+                Q, offset = qboost_div_qubo(data.P, data.y, data.red, k, t, 1 - t, lam)
+            elif qboost:
+                Q, offset = qboost_qubo(data.P, data.y, k, lam)
+            else:
+                Q, offset = build_qubo(data.err, data.red, k, t, 1 - t, lam)
             bqm = dimod.BinaryQuadraticModel.from_qubo(Q, offset)
             if use_qpu:
                 # A configurable scale based on the actual BQM; record it for review.

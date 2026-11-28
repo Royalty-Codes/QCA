@@ -44,6 +44,23 @@ label `1` for fallback CSVs. The loader drops incomplete rows. Model pipelines
 fit one-hot encoding on training rows and standardize inputs for scale-sensitive
 estimators. Source data and prediction caches live under `.cache/`.
 
+### Round 2 studies
+
+The additive studies write checkpoints and data to `results/round2/`.
+The report adds a section below the original benchmark tables in
+`results/summary.md`. Reuse the same output directory to resume completed
+dataset, pool-size, and seed combinations.
+
+```powershell
+.venv\Scripts\python.exe -m src.round2 --jobs 8
+.venv\Scripts\python.exe -m src.round2_report
+```
+
+Use `--study comparison`, `effort`, `exact`, or `qpu` to run a single study.
+`annealing_qboost_div` is also available as an opt-in method in a new benchmark
+configuration. The default method list and the primary checkpoint files are
+unchanged.
+
 ---
 
 

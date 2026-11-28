@@ -58,11 +58,8 @@ def repair(mask: np.ndarray, k: int, Q: Qubo) -> np.ndarray:
     return x
 
 
-def qboost_qubo(P: np.ndarray, y: np.ndarray, k: int,
-                lam: float = 2.0) -> tuple[Qubo, float]:
-    """Binary QBoost squared residual (sum over samples) plus cardinality penalty."""
+def _qboost_qubo(P: np.ndarray, y: np.ndarray, k: int, lam: float) -> tuple[Qubo, float]:
     P, y = np.asarray(P), np.asarray(y)
-    _validate(P.shape[1], k, lam)
     if not np.isin(P, [0, 1]).all() or not np.isin(y, [0, 1]).all():
         raise ValueError("QBoost requires binary labels encoded as 0 and 1")
     h, target = 2.0 * P - 1, 2.0 * y - 1
@@ -73,7 +70,25 @@ def qboost_qubo(P: np.ndarray, y: np.ndarray, k: int,
     return Q, float(len(y) + lam * k**2)
 
 
+def qboost_qubo(P: np.ndarray, y: np.ndarray, k: int,
+                lam: float = 2.0) -> tuple[Qubo, float]:
+    """Binary QBoost squared residual (sum over samples) plus cardinality penalty."""
+    _validate(np.asarray(P).shape[1], k, lam)
+    return _qboost_qubo(P, y, k, lam)
+
+
 def to_ising(Q: Qubo, offset: float = 0):
     """Return Ising linear/quadratic biases and offset using x=(s+1)/2."""
     import dimod
     return dimod.BinaryQuadraticModel.from_qubo(Q, offset).to_ising()
+
+
+def qboost_div_qubo(P: np.ndarray, y: np.ndarray, red: np.ndarray, k: int,
+                    w_acc: float, w_div: float, lam: float = 2.0) -> tuple[Qubo, float]:
+    """Combine mean squared signed-vote loss / 4 with mean redundancy."""
+    _validate(P.shape[1], k, lam)
+    loss, loss_offset = _qboost_qubo(P, y, k, lam=0)
+    redundancy, offset = build_qubo(np.zeros(P.shape[1]), red, k, w_acc, w_div, lam)
+    scale = w_acc / (4 * len(y))
+    return ({key: value + scale * loss[key] for key, value in redundancy.items()},
+            offset + scale * loss_offset)
