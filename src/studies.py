@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .data import DatasetUnavailable, load_dataset
+from .data import DatasetUnavailable, dataset_name, load_dataset
 from .io_utils import atomic_text
 from .objectives import ObjectiveData
 from .pool import build_pool
@@ -34,7 +34,7 @@ def run_studies(config: dict, run_dir: Path) -> None:
     N = settings["N"]
     if not 1 <= N <= 16:
         raise ValueError("studies.N must be in [1, 16]")
-    k_grid = sorted({k for k in settings["k_grid"] if 1 <= k <= N})
+    k_grid = sorted({k for k in settings["k_grid"] if config["k_min"] <= k <= N})
     if not k_grid:
         raise ValueError("No valid study cardinalities")
     weights = np.linspace(0, 1, settings["weight_steps"]).tolist()
@@ -45,7 +45,8 @@ def run_studies(config: dict, run_dir: Path) -> None:
         rows = [json.loads(path.read_text(encoding="utf-8")) for path in paths.values()]
     else:
         try:
-            split = load_dataset(dataset, seed, Path(config["cache_dir"]) / "data")
+            entry = next(item for item in config["datasets"] if dataset_name(item) == dataset)
+            split = load_dataset(entry, seed, Path(config["cache_dir"]) / "data")
         except DatasetUnavailable as exc:
             LOG.warning("Exact study skipped: %s", exc)
             atomic_text(run_dir / "optimality_ablation.csv", pd.DataFrame(columns=STUDY_COLUMNS).to_csv(index=False))

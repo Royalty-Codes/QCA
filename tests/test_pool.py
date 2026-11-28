@@ -33,3 +33,36 @@ def test_remote_failure_is_explicit(monkeypatch):
     monkeypatch.setattr(data, "fetch_openml", unavailable)
     with pytest.raises(data.DatasetUnavailable, match="Skipping sonar: offline"):
         load_dataset("sonar", 0)
+
+
+def test_csv_entry_and_openml_fallback(tmp_path, monkeypatch):
+    import pandas as pd
+    from src import data
+
+    monkeypatch.chdir(tmp_path)
+    local = tmp_path / "data"
+    local.mkdir()
+    path = local / "example.csv"
+    table = pd.DataFrame({
+        "category": [f"unique-{i}" for i in range(41)],
+        "feature": [i % 2 for i in range(40)] + [None],
+        "Outcome": ["yes", "no"] * 20 + ["yes"],
+    })
+    table.to_csv(path, index=False)
+    entry = {"name": "example", "target": "Outcome", "positive": "yes"}
+
+    def offline(**kwargs):
+        raise OSError("offline")
+
+    monkeypatch.setattr(data, "fetch_openml", offline)
+    fallback = load_dataset(entry, 0)
+    explicit = load_dataset(dict(entry, path="data/example.csv"), 0)
+    assert len(explicit.y_train) + len(explicit.y_val) + len(explicit.y_test) == 40
+    for split in (explicit, fallback):
+        np.testing.assert_array_equal(split.y_val, (table.Outcome.iloc[split.val_indices] == "yes").astype(int))
+        assert set(split.X_train.category).isdisjoint(split.X_val.category)
+    pool = build_pool(explicit, 0, N=7, cache_dir=tmp_path / "pools")
+    assert pool.P_val.shape == (8, 7)
+    np.testing.assert_array_equal(pool.P_val, build_pool(fallback, 0, N=7, cache_dir=tmp_path / "pools").P_val)
+    with pytest.raises(data.DatasetUnavailable, match="positive label"):
+        load_dataset(dict(entry, path=path, positive="unknown"), 0)

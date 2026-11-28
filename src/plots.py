@@ -13,6 +13,7 @@ import pandas as pd
 from scipy.stats import wilcoxon
 
 from .io_utils import atomic_text, replace_file
+from .evaluate import REFERENCES
 
 LOG = logging.getLogger(__name__)
 
@@ -41,6 +42,8 @@ def _example_fronts(groups: list[dict], destination: Path) -> None:
         fig, axes = plt.subplots(1, len(examples), figsize=(6 * len(examples), 4), squeeze=False)
         for axis, group in zip(axes.flat, examples):
             for method, front in group["methods"].items():
+                if method in REFERENCES:
+                    continue
                 F = np.asarray(front["objectives_val"])
                 x = np.asarray(front["sizes"]) if x_index == 2 else F[:, x_index]
                 axis.scatter(x, F[:, 0], s=24, alpha=0.75, label=method)
@@ -52,6 +55,8 @@ def _example_fronts(groups: list[dict], destination: Path) -> None:
     for index, group in enumerate(examples, 1):
         axis = fig.add_subplot(1, len(examples), index, projection="3d")
         for method, front in group["methods"].items():
+            if method in REFERENCES:
+                continue
             F = np.asarray(front["objectives_val"])
             axis.scatter(F[:, 0], F[:, 1], front["sizes"], s=20, label=method, alpha=0.7)
         axis.set(xlabel="Validation error", ylabel="Redundancy", zlabel="Size",
@@ -71,8 +76,10 @@ def _metric_panels(metrics: pd.DataFrame, destination: Path) -> None:
                 frame = metrics[(metrics.dataset == dataset) & (metrics.objective_mode == mode)]
                 names = list(frame.method.unique())
                 if chart == "hypervolume":
-                    axis.boxplot([frame.loc[frame.method == m, "hv_val"].to_numpy() for m in names],
-                                 tick_labels=names, patch_artist=True)
+                    names = [name for name in names if name not in REFERENCES]
+                    if names:
+                        axis.boxplot([frame.loc[frame.method == m, "hv_val"].to_numpy() for m in names],
+                                     tick_labels=names, patch_artist=True)
                     axis.set_ylabel("Validation hypervolume (ref = [1, 1, 1])")
                 else:
                     means = [frame.loc[frame.method == m, "runtime_s"].mean() for m in names]
@@ -151,7 +158,7 @@ def paired_statistics(metrics: pd.DataFrame) -> pd.DataFrame:
         if anneal.empty:
             continue
         for method in frame.method.unique():
-            if method == "annealing":
+            if method == "annealing" or method in REFERENCES:
                 continue
             other = frame[frame.method == method]
             paired = anneal.merge(other, on="seed", suffixes=("_annealing", "_other"), validate="one_to_one")
@@ -167,16 +174,20 @@ def paired_statistics(metrics: pd.DataFrame) -> pd.DataFrame:
 
 
 def _summary(metrics: pd.DataFrame, statistics: pd.DataFrame, run_dir: Path) -> None:
+    wall_time_path = run_dir / "wall_time_s.txt"
+    wall_time = (f"Benchmark wall time was {float(wall_time_path.read_text(encoding='utf-8')):.1f} s."
+                 if wall_time_path.exists() else "")
     lines = ["# Ensemble selection experiment summary", "",
         f"Run: `{run_dir.name}`. Completed datasets: {', '.join(metrics.dataset.unique())}.", "",
-        "Simulated annealing is quantum-inspired, not quantum. No quantum advantage is claimed. "
+        "Simulated annealing is quantum-inspired. "
         "These experiments test whether annealing-based selection is competitive.", "",
         "The QUBO optimizes surrogate mean individual error and pairwise redundancy. "
         "Size is controlled by a sweep of fixed-cardinality constraints. Greedy and NSGA-II run "
         "in the stated surrogate or true-error mode; final scoring always uses true ensemble validation objectives. "
-        "Singleton redundancy is zero; empty subsets have objectives [1, 1, 1]. Vote ties choose the lowest class index.", "",
+        "Competitive subsets must meet the configured minimum size. Best single and all models are reference rows "
+        "excluded from front comparisons and paired tests. Vote ties choose the lowest class index.", "",
         "Validation fronts select ensembles and knee points before test access. Knee normalization uses "
-        "the union of all methods' validation fronts for each dataset/seed/mode. Hypervolume always uses [1, 1, 1]. "
+        "the union of competitive validation fronts for each dataset/seed/mode. Hypervolume always uses [1, 1, 1]. "
         "The test-error-by-size curves show descriptive minima among those validation-front members; "
         "test data never select the knee or tune a parameter.", "",
         "Candidate budgets include all annealing reads, including penalty calibration. Calibration selects "
@@ -186,16 +197,24 @@ def _summary(metrics: pd.DataFrame, statistics: pd.DataFrame, run_dir: Path) -> 
         "evaluation count; exact enumeration is an exhaustive reference, outside the matched budget. "
         "Runtime includes common scoring and, for small pools, QUBO reference diagnostics. "
         "Shared data loading and pool training are excluded. Study reference construction is separate from sampling runtime.", "",
-        "These results cover limited datasets and repeats. Even the planned 10 seeds provide limited statistical "
+        "These results apply to the datasets and seeds listed below. Ten seeds provide limited statistical "
         "evidence. Wilcoxon p-values below are paired over matching seeds, two-sided, exploratory, and unadjusted "
         "for multiple comparisons. Fewer than two pairs are reported as unavailable.", ""]
+    if wall_time:
+        lines.extend([wall_time, ""])
+    execution_notes = run_dir / "execution_notes.md"
+    if execution_notes.exists():
+        lines.extend([execution_notes.read_text(encoding="utf-8").strip(), ""])
     fields = ["hv_val", "test_err_knee", "size_knee", "runtime_s"]
     for (dataset, mode), frame in metrics.groupby(["dataset", "objective_mode"], sort=False):
-        lines.extend([f"## {dataset} · {mode}", "", "Values are mean ± sample standard deviation over seeds.", "",
+        seeds = ", ".join(map(str, sorted(frame.seed.unique())))
+        lines.extend([f"## {dataset} · {mode}", "", f"Seeds: {seeds}. Values are mean ± sample standard deviation.", "",
             "| Method | Seeds | hv_val ↑ | test_err_knee ↓ | size_knee | runtime_s |",
             "| --- | ---: | ---: | ---: | ---: | ---: |"])
         for method, group in frame.groupby("method", sort=False):
             values = [f"{group[f].mean():.4f} ± {group[f].std(ddof=1) if len(group) > 1 else 0:.4f}" for f in fields]
+            if method in REFERENCES:
+                values[0] = "n/a (reference)"
             lines.append(f"| {method} | {group.seed.nunique()} | " + " | ".join(values) + " |")
         lines.append("")
     lines.extend(["## Paired Wilcoxon tests", "", "| Dataset | Mode | Comparison | Metric | Pairs | p-value |",

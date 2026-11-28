@@ -1,105 +1,51 @@
 # Adiabatic Quantum Optimization for Multi-Objective Ensemble Model Selection
 
-M1–M7 are implemented. The original specification is retained below. The optional
-QPU backend is supported behind `--use_qpu`; it is never required.
+## Quick start and current results
 
-## Running the implementation
-
-Python 3.12 is the tested environment. The code supports Python 3.10+, with
-separate dependency pins for older interpreters in `requirements.txt`.
-`requirements-lock.txt` records the complete tested Python 3.12 environment.
+Use Python 3.12 with the pinned dependencies. On Linux and macOS, replace
+`.venv\Scripts\python.exe` with `.venv/bin/python`.
 
 ```powershell
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 .venv\Scripts\python.exe -m pytest
-
-# Offline end-to-end example: two seeds, both objective modes, exact comparisons.
 .venv\Scripts\python.exe -m src.run_experiment --config configs/smoke.yaml
-
-# Full benchmark: four datasets, ten seeds, N=30, budget=10,000 per method.
 .venv\Scripts\python.exe -m src.run_experiment --config configs/default.yaml
-
-# Continue a saved run with its original config and completed checkpoints.
-.venv\Scripts\python.exe -m src.run_experiment --resume results/smoke
-
-# Regenerate all PNG/PDF figures, statistics, and summary from saved results.
-.venv\Scripts\python.exe -m src.plots --run results/smoke
+.venv\Scripts\python.exe -m src.run_experiment --resume results/full-kmin3
+.venv\Scripts\python.exe -m src.plots --run results/full-kmin3
 ```
 
-On Linux/macOS, use `.venv/bin/python` in those commands. In this workspace,
-the Python 3.12 virtual environment and dependencies have already been installed.
-If using uv, setup is `uv venv --python 3.12` followed by
-`uv pip install --python .venv/Scripts/python.exe -r requirements.txt`.
+Replace `results/full-kmin3` with the output directory of your run when resuming
+or regenerating plots. The runner checkpoints each method and keeps the saved
+configuration with the results. The smoke configuration uses `results/smoke-kmin3`.
 
-`configs/default.yaml` contains all experiment settings. Smaller config files
-override these defaults. `objective_mode` accepts `surrogate`, `true`, or `both`.
-Each new full run gets a timestamped directory. The smoke config uses the stable
-name `results/smoke`, so running it again resumes that run. Change `run_id` to
-create an independent run. A resume with different experiment settings is
-rejected to prevent mixing results.
+The corrected Breast Cancer smoke run used seeds 0–2 and 12 models. Annealing's
+validation hypervolume was within 0.074% of exact in both modes. The full benchmark
+uses Breast Cancer, Ionosphere, Sonar, and Spambase with seeds 0–9, 30 models, and
+a budget of 10,000 per budget-matched method. The [current results](results/summary.md)
+include means, standard deviations, and paired Wilcoxon tests. Simulated annealing
+is quantum-inspired. Results apply to the stated datasets and seeds.
 
-Each run writes `metrics.csv`, `fronts.json`, `config.yaml`, `env.txt`,
-`penalty_ablation.csv`, `optimality_ablation.csv`, `statistics.csv`, `summary.md`,
-`figures/`, `skipped.json`, and `run.log`. The latest generated summary is also
-copied to `results/summary.md`. Validation-front checkpoints are saved after
-every method, and completed dataset/seed/mode groups are skipped on resume.
-Temporary writes tolerate brief Windows sync locks without truncating the last
-complete result. Download and backend failures are logged and skipped.
+Competitive subsets have at least `k_min` models (default 3). Best single and all
+models report held-out error as references. Their hypervolume is marked
+`n/a (reference)` and they are excluded from paired tests, Pareto plots, and knee
+normalization. Validation determines fronts and knees before held-out evaluation.
 
-Prediction caches live in `.cache/pools`; raw OpenML downloads live in
-`.cache/data`. Cache keys include split contents, seed, pool size, recipe version,
-and numerical/model-library versions. Model specifications and split indices
-are also recorded under each run's `pools/`. Solvers receive only validation
-predictions and statistics. Held-out prediction and label properties assert
-that access is inside the final evaluation stage.
+A dataset can be named or configured with a CSV path:
 
-### Conventions and accounting
+```yaml
+datasets:
+  - {name: pima_diabetes, path: data/diabetes.csv, target: Outcome, positive: 1}
+```
 
-- Empty subsets have objectives `[1, 1, 1]` and cannot become final ensembles.
-  Singleton redundancy is zero because no pair exists. Vote ties choose the
-  lowest class index.
-- `K_max: null` resolves to `N`. It is the size normalizer and must be at least
-  `N` so the full-pool baseline is also in `[0, 1]`. Greedy visits every size up
-  to `N`; annealing, top-k, random, and QBoost use `k_grid`, filtered to `k <= N`.
-- Penalty calibration tests every `lam_grid` value on validation data and picks
-  the smallest reaching the configured feasibility target. All pilot reads count
-  toward the annealing budget and their repaired candidates are retained. If no
-  penalty reaches the target, the largest is used with repair and a warning.
-  Set `calibrate_lam: false` to use the configured fixed `lam` directly.
-- Read allocations distribute the budget's remainder across QUBOs. NSGA-II
-  shrinks its final generation to avoid overshooting the budget. A very small
-  search space can exhaust unique offspring early; the actual count is reported.
-  Greedy and simple baselines report their actual counts. Exact enumeration is
-  an exhaustive reference outside the matched budget.
-- `n_evals` measures QUBO reads, objective-vector evaluations, or baseline
-  candidate attempts, depending on the method. `n_candidates_scored` records
-  unique nonempty candidates subsequently scored in the common true-validation
-  path. Unit costs differ; runtime is reported as well. Shared pool training is
-  excluded, while small-pool exact diagnostics are included in method runtime.
-- All front filtering and knee selection use true validation objectives.
-  Knees share min/max bounds over all methods' fronts in the same
-  dataset/seed/mode group. Test-error-by-size minima are descriptive summaries
-  of those frozen fronts; they never select a knee or tune a parameter.
-- `studies.enabled` controls a separate exact QUBO comparison at `studies.N`
-  (16 by default), using the first completed dataset/seed. It sweeps reads and
-  sweeps, checkpoints each cell, and never uses test predictions. The penalty
-  plot uses the recorded validation calibration reads. Figures show an explicit
-  unavailable-data message when an ablation is disabled or unavailable.
-- The acceptance test for finding at least 95% of exact N=12 QUBO minima uses
-  5,000 reads per QUBO. A smaller experimental budget is not guaranteed to find
-  those minima; measured gaps and feasibility are recorded separately.
-- Simulated annealing is quantum-inspired, not quantum. No quantum advantage is
-  claimed. Two-seed smoke results validate the pipeline; the four-dataset,
-  ten-seed benchmark must be run before drawing comparative conclusions.
-
-For optional hardware runs, install `dwave-system`, configure D-Wave credentials,
-and pass `--use_qpu` on a new run with `N <= 25`. `chain_strength` can be supplied
-in the config; otherwise the backend uses a BQM-scaled torque-compensation value.
-Physical embedding size, chain strength, and available chain-break diagnostics
-are recorded. Missing packages, credentials, or QPU access skip that method.
+An explicit path takes precedence. An OpenML failure falls back to
+`data/<name>.csv` when available. Plain names use column `target` and positive
+label `1` for fallback CSVs. The loader drops incomplete rows. Model pipelines
+fit one-hot encoding on training rows and standardize inputs for scale-sensitive
+estimators. Source data and prediction caches live under `.cache/`.
 
 ---
+
 
 Implementation plan for a coding agent. Follow the milestones in order. Each has a Definition of Done (DoD). Do not skip tests.
 

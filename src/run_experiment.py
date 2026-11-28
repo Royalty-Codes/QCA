@@ -16,8 +16,8 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from .data import DatasetUnavailable, load_dataset
-from .evaluate import evaluate_fronts, validation_front
+from .data import DatasetUnavailable, dataset_name, load_dataset
+from .evaluate import REFERENCES, evaluate_fronts, validation_front
 from .io_utils import atomic_text
 from .objectives import ObjectiveData
 from .pool import build_pool
@@ -59,15 +59,26 @@ def validate_config(config: dict) -> dict:
         raise ValueError("K_max must be >= N so every objective, including full-pool size, stays in [0, 1]")
     if any(not isinstance(k, int) or k < 1 for k in config["k_grid"]):
         raise ValueError("k_grid must contain positive integers")
-    config["k_grid"] = sorted(set(k for k in config["k_grid"] if k <= config["N"]))
+    k_min = config["k_min"]
+    if not isinstance(k_min, int) or not 1 <= k_min <= config["N"]:
+        raise ValueError("k_min must be an integer between 1 and N")
+    config["k_grid"] = sorted(set(k for k in config["k_grid"] if k_min <= k <= config["N"]))
     if not config["k_grid"]:
-        raise ValueError("No k_grid entries are <= N")
+        raise ValueError("No k_grid entries are between k_min and N")
     if config["objective_mode"] is True:
         config["objective_mode"] = "true"  # YAML's unquoted true scalar.
     if config["objective_mode"] not in {"true", "surrogate", "both"}:
         raise ValueError("objective_mode must be true, surrogate, or both")
     if not config["datasets"] or not config["seeds"]:
         raise ValueError("datasets and seeds must not be empty")
+    names = []
+    for entry in config["datasets"]:
+        if not isinstance(entry, str) and (not isinstance(entry, dict) or
+                not isinstance(entry.get("name"), str) or set(entry) - {"name", "path", "target", "positive"}):
+            raise ValueError("Dataset entries must be names or mappings with name, path, target and positive")
+        names.append(dataset_name(entry))
+    if len(set(names)) != len(names):
+        raise ValueError("Dataset names must be unique")
     if any(not isinstance(seed, int) or not 0 <= seed < 2**31 for seed in config["seeds"]):
         raise ValueError("Seeds must be integers in [0, 2**31)")
     if not config["methods"] or set(config["methods"]) - METHODS:
@@ -101,7 +112,7 @@ def validate_config(config: dict) -> dict:
         for key in ["sweeps", "reads", "k_grid"]:
             if not settings[key] or any(not isinstance(x, int) or x < 1 for x in settings[key]):
                 raise ValueError(f"studies.{key} must contain positive integers")
-        if settings["weight_steps"] < 2 or not any(k <= settings["N"] for k in settings["k_grid"]):
+        if settings["weight_steps"] < 2 or not any(k_min <= k <= settings["N"] for k in settings["k_grid"]):
             raise ValueError("Study requires >= 2 weight steps and a valid cardinality")
     return config
 
@@ -238,22 +249,23 @@ def run(config: dict, run_dir: str | Path | None = None) -> Path:
     skips_path = run_dir / "skipped.json"
     skips = json.loads(skips_path.read_text(encoding="utf-8")) if skips_path.exists() else []
     try:
-        for dataset_name in config["datasets"]:
+        for entry in config["datasets"]:
+            name = dataset_name(entry)
             for seed in config["seeds"]:
-                prefix = f"{_slug(dataset_name)}-{seed}"
+                prefix = f"{_slug(name)}-{seed}"
                 group_paths = {mode: run_dir / "records/groups" / f"{prefix}-{mode}.json" for mode in modes}
                 if all(path.exists() for path in group_paths.values()):
-                    LOG.info("Resuming: skipped completed %s seed=%s", dataset_name, seed)
+                    LOG.info("Resuming: skipped completed %s seed=%s", name, seed)
                     continue
                 try:
-                    split = load_dataset(dataset_name, seed, Path(config["cache_dir"]) / "data")
+                    split = load_dataset(entry, seed, Path(config["cache_dir"]) / "data")
                 except DatasetUnavailable as exc:
                     LOG.warning("%s", exc)
-                    skips.append({"dataset": dataset_name, "seed": seed, "reason": str(exc)})
+                    skips.append({"dataset": name, "seed": seed, "reason": str(exc)})
                     atomic_json(skips_path, skips)
                     continue
                 pool = build_pool(split, seed, config["N"], Path(config["cache_dir"]) / "pools")
-                data = ObjectiveData.from_predictions(pool.P_val, pool.y_val, config["K_max"])
+                data = ObjectiveData.from_predictions(pool.P_val, pool.y_val, config["K_max"], config["k_min"])
                 atomic_json(run_dir / "pools" / f"{prefix}.json", {"models": pool.model_specs,
                     "train_indices": split.train_indices.tolist(), "val_indices": split.val_indices.tolist(),
                     "test_indices": split.test_indices.tolist()})
@@ -270,22 +282,29 @@ def run(config: dict, run_dir: str | Path | None = None) -> Path:
                         checkpoint = run_dir / "records/methods" / f"{prefix}-{mode}-{method}.json"
                         if checkpoint.exists():
                             fronts[method] = json.loads(checkpoint.read_text(encoding="utf-8"))
-                            LOG.info("Resuming: %s %s %s seed=%s", method, mode, dataset_name, seed)
+                            LOG.info("Resuming: %s %s %s seed=%s", method, mode, name, seed)
                             continue
-                        LOG.info("Solving %s %s %s seed=%s", method, mode, dataset_name, seed)
+                        LOG.info("Solving %s %s %s seed=%s", method, mode, name, seed)
                         try:
                             result = solve_method(method, data, seed, mode, config)
                         except (BackendUnavailable, ImportError) as exc:
                             LOG.warning("Skipped %s: %s", method, exc)
-                            skips.append({"dataset": dataset_name, "seed": seed, "objective_mode": mode,
+                            skips.append({"dataset": name, "seed": seed, "objective_mode": mode,
                                           "method": method, "reason": str(exc)})
                             atomic_json(skips_path, skips)
                             continue
-                        fronts[method] = validation_front(result, data)
+                        if method not in REFERENCES and not any(x.sum() >= data.k_min for x in result):
+                            reason = "No candidates meeting k_min"
+                            LOG.warning("Skipped %s: %s", method, reason)
+                            skips.append({"dataset": name, "seed": seed, "objective_mode": mode,
+                                          "method": method, "reason": reason})
+                            atomic_json(skips_path, skips)
+                            continue
+                        fronts[method] = validation_front(result, data, reference=method in REFERENCES)
                         atomic_json(checkpoint, fronts[method])
                     exact_F = np.asarray(fronts["exact"]["objectives"]) if "exact" in fronts else None
                     evaluated = evaluate_fronts(fronts, pool, exact_F)
-                    atomic_json(group_paths[mode], {"dataset": dataset_name, "seed": seed,
+                    atomic_json(group_paths[mode], {"dataset": name, "seed": seed,
                         "objective_mode": mode, "methods": evaluated})
                     _write_artifacts(run_dir)
         _write_artifacts(run_dir)

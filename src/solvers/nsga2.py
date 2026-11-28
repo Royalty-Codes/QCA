@@ -45,6 +45,6 @@ def solve(data: ObjectiveData, seed: int, budget: int = 10_000, mode: str = "sur
         crossover=TwoPointCrossover(), mutation=BitflipMutation(), eliminate_duplicates=True)
     minimize(EnsembleProblem(), algorithm, ("n_eval", budget), seed=seed,
              callback=BudgetCallback(), verbose=False)
-    return SolverResult(unique_masks(history), counts[0], perf_counter() - start,
+    return SolverResult(unique_masks(x for x in history if x.sum() >= data.k_min), counts[0], perf_counter() - start,
         info={"evaluation_unit": "objective vectors", "requested_budget": budget,
               "all_evaluated_retained": True})

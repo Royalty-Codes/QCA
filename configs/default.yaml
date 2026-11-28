@@ -1,6 +1,7 @@
 datasets: [breast_cancer, ionosphere, sonar, spambase]
 seeds: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
 N: 30
+k_min: 3
 # Null means N. Must be >= N because the full-pool baseline is scored too.
 K_max: null
 k_grid: [3, 5, 7, 9, 11, 13, 15]

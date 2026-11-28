@@ -27,6 +27,7 @@ def solve(data: ObjectiveData) -> SolverResult:
     """Return all members of the exact true-objective front."""
     start = perf_counter()
     masks = enumerate_masks(data.N, include_empty=False)
+    masks = masks[masks.sum(axis=1) >= data.k_min]
     F = score_masks(masks, data, "true")
     front = non_dominated(F)
     return SolverResult(list(masks[front]), len(masks), perf_counter() - start,

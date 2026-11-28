@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
+from sklearn.compose import ColumnTransformer, make_column_selector
 from sklearn.ensemble import GradientBoostingClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
@@ -14,7 +16,7 @@ from sklearn.naive_bayes import GaussianNB
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from sklearn.svm import SVC
 from sklearn.tree import DecisionTreeClassifier
 
@@ -51,7 +53,7 @@ class PoolData:
         return self._y_test
 
 
-def _make_model(kind: int, rng: np.random.Generator, seed: int):
+def _make_model(kind: int, rng: np.random.Generator, seed: int, csv_features: bool = False):
     scale = False
     if kind == 0:
         model = DecisionTreeClassifier(max_depth=int(rng.choice([3, 4, 5, 7, 10, 15])), random_state=seed)
@@ -74,7 +76,14 @@ def _make_model(kind: int, rng: np.random.Generator, seed: int):
         model = MLPClassifier(hidden_layer_sizes=(int(rng.choice([8, 16, 32])),),
                               alpha=float(10 ** rng.uniform(-4, -1)), max_iter=600, random_state=seed)
         scale = True
-    steps = [SimpleImputer(strategy="median")]
+    if csv_features:
+        steps = [ColumnTransformer([
+            ("numeric", "passthrough", make_column_selector(dtype_include=np.number)),
+            ("categorical", OneHotEncoder(handle_unknown="ignore", sparse_output=False),
+             make_column_selector(dtype_exclude=np.number)),
+        ])]
+    else:
+        steps = [SimpleImputer(strategy="median")]
     if scale:
         steps.append(StandardScaler())
     return make_pipeline(*steps, model), {
@@ -87,7 +96,11 @@ def _cache_key(dataset: DatasetSplit, seed: int, N: int) -> str:
     for arr in (dataset.X_train, dataset.X_val, dataset.X_test,
                 dataset.y_train, dataset.y_val, dataset.y_test):
         digest.update(str(arr.shape).encode())
-        digest.update(np.ascontiguousarray(arr).tobytes())
+        if isinstance(arr, pd.DataFrame):
+            digest.update(repr(list(zip(arr.columns, map(str, arr.dtypes)))).encode())
+            digest.update(pd.util.hash_pandas_object(arr, index=False).to_numpy().tobytes())
+        else:
+            digest.update(np.ascontiguousarray(arr).tobytes())
     return digest.hexdigest()[:24]
 
 
@@ -109,15 +122,17 @@ def build_pool(dataset: DatasetSplit | str, seed: int, N: int = 30,
     kinds = np.concatenate([rng.permutation(7) for _ in range((N + 6) // 7)])[:N]
     matrices: list[list[np.ndarray]] = [[], [], []]
     specs = []
+    csv_features = isinstance(dataset.X_train, pd.DataFrame)
     for kind in kinds:
         model_seed = int(rng.integers(0, 2**31 - 1))
-        model, spec = _make_model(int(kind), rng, model_seed)
+        model, spec = _make_model(int(kind), rng, model_seed, csv_features)
         rows = np.arange(len(dataset.y_train))
         if kind == 0:
             # Stratified bootstrap prevents a one-class training sample on small datasets.
             rows = np.concatenate([rng.choice(np.flatnonzero(dataset.y_train == c),
                     size=int(np.sum(dataset.y_train == c)), replace=True) for c in np.unique(dataset.y_train)])
-        model.fit(dataset.X_train[rows], dataset.y_train[rows])
+        X_train = dataset.X_train.iloc[rows] if csv_features else dataset.X_train[rows]
+        model.fit(X_train, dataset.y_train[rows])
         for columns, X in zip(matrices, (dataset.X_train, dataset.X_val, dataset.X_test)):
             columns.append(model.predict(X).astype(np.int64))
         specs.append(spec)
