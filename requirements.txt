@@ -1,0 +1,18 @@
+# Tested on Python 3.12. Older-Python pins retain Python 3.10/3.11 compatibility.
+numpy==2.5.5; python_version >= '3.12'
+numpy==2.2.6; python_version < '3.12'
+pandas==3.1.1; python_version >= '3.12'
+pandas==2.3.3; python_version < '3.12'
+scipy==1.18.1; python_version >= '3.12'
+scipy==1.15.3; python_version < '3.12'
+scikit-learn==1.9.1; python_version >= '3.12'
+scikit-learn==1.7.2; python_version < '3.12'
+matplotlib==3.11.2; python_version >= '3.12'
+matplotlib==3.10.7; python_version < '3.12'
+pyyaml==6.0.4
+tqdm==4.70.1
+pytest==9.2.0
+dimod==0.12.23; python_version >= '3.11'
+dimod==0.12.21; python_version < '3.11'
+dwave-samplers==1.8.0
+pymoo==0.6.2

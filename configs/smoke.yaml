@@ -1,0 +1,18 @@
+# Offline, two-seed end-to-end run, including both objective modes and studies.
+datasets: [breast_cancer]
+seeds: [0, 1]
+N: 12
+k_grid: [3, 5, 7]
+weight_steps: 3
+num_sweeps: 100
+budget: 300
+pop_size: 30
+objective_mode: both
+run_id: smoke
+studies:
+  enabled: true
+  N: 16
+  k_grid: [3, 5, 7]
+  weight_steps: 3
+  sweeps: [50, 100]
+  reads: [5, 20]
